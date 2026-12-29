@@ -35,7 +35,7 @@ from tbp.monty.frameworks.models.no_reset_evidence_matching import (
 )
 from tbp.monty.geometry import Rotation
 
-__all__ = ["HypothesisRecorder"]
+__all__ = ["HypothesisRecorder", "HypothesisRecording"]
 
 
 @dataclass
@@ -121,6 +121,8 @@ class HypothesisRecorder(StepHook):
     `max_slope` is the value the updater compared with `burst_trigger_slope` at that
     step, so it comes from the slopes of the previous step. In the same way,
     hypotheses are deleted because of their slope at the last step they appear in.
+
+    `HypothesisRecording` reads an episode back.
     """
 
     def __init__(self, output_dir: str, max_buffered_rows: int = 5_000_000) -> None:
@@ -413,3 +415,72 @@ def _supported_learning_module(
             f"{type(updater).__name__}"
         )
     return lm, updater
+
+
+@dataclass
+class HypothesisRecording:
+    """An episode written by `HypothesisRecorder`.
+
+    Attributes:
+        metadata: Contents of the episode's JSON file.
+        arrays: The recorded arrays, described in `HypothesisRecorder`.
+        row: For each hypothesis and step, the index of the recorded step.
+        graph: For each hypothesis and step, the index of the graph in
+            `metadata["graph_ids"]`.
+    """
+
+    metadata: dict[str, Any]
+    arrays: dict[str, npt.NDArray[Any]]
+    row: npt.NDArray[np.int_]
+    graph: npt.NDArray[np.int_]
+
+    @classmethod
+    def load(cls, metadata_path: Path) -> Self:
+        """Load an episode.
+
+        Args:
+            metadata_path: Path of the episode's JSON file. Its chunks must be in the
+                same directory.
+
+        Returns:
+            The recording.
+        """
+        metadata = json.loads(metadata_path.read_text())
+        chunks = []
+        for i in range(metadata["num_chunks"]):
+            chunk_path = metadata_path.with_name(f"{metadata_path.stem}_{i:03d}.npz")
+            with np.load(chunk_path) as chunk:
+                chunks.append(dict(chunk))
+        arrays = {
+            name: np.concatenate([chunk[name] for chunk in chunks])
+            for name in chunks[0]
+        }
+        counts = arrays["counts"]
+        rows, graphs = np.indices(counts.shape)
+        return cls(
+            metadata=metadata,
+            arrays=arrays,
+            row=np.repeat(rows.ravel(), counts.ravel()),
+            graph=np.repeat(graphs.ravel(), counts.ravel()),
+        )
+
+    def locations(self, mask: npt.NDArray[np.bool_]) -> npt.NDArray[np.float64]:
+        """Compute hypothesis locations in their graph's reference frame.
+
+        Args:
+            mask: Which hypotheses and steps to compute the location for, as a mask
+                over the per-hypothesis arrays.
+
+        Returns:
+            Locations of shape (N, 3), accurate to about a micrometer.
+        """
+        uids = self.arrays["uid"][mask]
+        if len(uids) == 0:
+            return np.empty((0, 3))
+        sensor_locations = self.arrays["sensor_location"]
+        moved = (
+            sensor_locations[self.row[mask]]
+            - sensor_locations[self.arrays["birth_row"][uids]]
+        )
+        rotations = Rotation.from_quat(self.arrays["birth_quat"][uids])
+        return self.arrays["birth_location"][uids] + rotations.apply(moved)

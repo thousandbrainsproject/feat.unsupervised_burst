@@ -6,7 +6,6 @@
 # Use of this source code is governed by the MIT
 # license that can be found in the LICENSE file or at
 # https://opensource.org/licenses/MIT.
-import json
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +19,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tbp.monty.frameworks.experiments.mode import ExperimentMode
-from tbp.monty.frameworks.loggers.hypothesis_recorder import HypothesisRecorder
+from tbp.monty.frameworks.loggers.hypothesis_recorder import (
+    HypothesisRecorder,
+    HypothesisRecording,
+)
 from tbp.monty.frameworks.models.evidence_matching.burst_sampling import (
     BurstSamplingHypothesesUpdater,
 )
@@ -262,22 +264,9 @@ def record(scenario: Scenario, output_dir: Path) -> list[TrueStep]:
     return truth
 
 
-def read(output_dir: Path) -> tuple[dict[str, Any], dict[str, npt.NDArray[Any]]]:
-    """Reads the only recorded episode.
-
-    Args:
-        output_dir: Directory of the recording.
-
-    Returns:
-        The metadata, and the arrays concatenated over the chunks.
-    """
+def load(output_dir: Path) -> HypothesisRecording:
     (metadata_path,) = output_dir.glob("*.json")
-    metadata = json.loads(metadata_path.read_text())
-    chunks = [np.load(path) for path in sorted(output_dir.glob("*.npz"))]
-    assert len(chunks) == metadata["num_chunks"]
-    return metadata, {
-        name: np.concatenate([chunk[name] for chunk in chunks]) for name in chunks[0]
-    }
+    return HypothesisRecording.load(metadata_path)
 
 
 @settings(deadline=None)
@@ -285,7 +274,8 @@ def read(output_dir: Path) -> tuple[dict[str, Any], dict[str, npt.NDArray[Any]]]
 def test_recording_matches_the_learning_module(scenario: Scenario) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         truth = record(scenario, Path(tmp))
-        metadata, arrays = read(Path(tmp))
+        recording = load(Path(tmp))
+    metadata, arrays = recording.metadata, recording.arrays
 
     assert metadata["num_steps"] == len(truth)
     np.testing.assert_array_equal(arrays["step"], [t.step for t in truth])
@@ -296,44 +286,30 @@ def test_recording_matches_the_learning_module(scenario: Scenario) -> None:
         arrays["max_slope"], np.array([t.max_slope for t in truth], dtype=np.float32)
     )
 
-    start = 0
     for row, true_step in enumerate(truth):
         for column, graph_id in enumerate(metadata["graph_ids"]):
-            count = arrays["counts"][row, column]
+            mask = (recording.row == row) & (recording.graph == column)
             assert arrays["updated"][row, column] == (graph_id in true_step.hypotheses)
             if graph_id not in true_step.hypotheses:
-                assert count == 0
+                assert not mask.any()
                 continue
             hypotheses = true_step.hypotheses[graph_id]
-            assert count == hypotheses.count
-            rows = slice(start, start + count)
-            start += count
             np.testing.assert_array_equal(
-                arrays["evidence"][rows], hypotheses.evidence.astype(np.float32)
+                arrays["evidence"][mask], hypotheses.evidence.astype(np.float32)
             )
             np.testing.assert_array_equal(
-                arrays["slope"][rows], true_step.slopes[graph_id].astype(np.float32)
+                arrays["slope"][mask], true_step.slopes[graph_id].astype(np.float32)
             )
-            np.testing.assert_array_equal(arrays["age"][rows], true_step.ages[graph_id])
-
-            # Rotations are unique, so they tell whether the IDs are right.
-            uids = arrays["uid"][rows]
-            if count == 0:
-                continue
-            rotations = Rotation.from_quat(arrays["birth_quat"][uids]).as_matrix()
-            np.testing.assert_allclose(rotations, hypotheses.poses, atol=1e-6)
-
-            moved = (
-                arrays["sensor_location"][row]
-                - arrays["sensor_location"][arrays["birth_row"][uids]]
-            )
+            np.testing.assert_array_equal(arrays["age"][mask], true_step.ages[graph_id])
             np.testing.assert_allclose(
-                arrays["birth_location"][uids]
-                + np.einsum("nij,nj->ni", rotations, moved),
-                hypotheses.locations,
-                atol=1e-6,
+                recording.locations(mask), hypotheses.locations, atol=1e-6
             )
-    assert start == len(arrays["evidence"])
+            # Rotations are unique, so they tell whether the IDs are right.
+            if hypotheses.count > 0:
+                quats = arrays["birth_quat"][arrays["uid"][mask]]
+                np.testing.assert_allclose(
+                    Rotation.from_quat(quats).as_matrix(), hypotheses.poses, atol=1e-6
+                )
 
 
 def simple_scenario() -> Scenario:
@@ -356,7 +332,7 @@ def test_unchanged_ages_during_a_long_burst_are_recorded(tmp_path: Path) -> None
     scenario.deletion_trigger_slope = 3.0
     record(scenario, tmp_path)
 
-    _, arrays = read(tmp_path)
+    arrays = load(tmp_path).arrays
     ages = np.split(arrays["age"], np.cumsum(arrays["counts"][:, 0])[:-1])
     for step_ages in ages[4:]:
         np.testing.assert_array_equal(step_ages, [5, 4, 3, 2, 1])
@@ -393,9 +369,9 @@ def test_exploratory_steps_are_not_recorded(tmp_path: Path) -> None:
     call(recorder, simulated.monty, 0)
     recorder.close()
 
-    metadata, arrays = read(tmp_path)
-    assert metadata["num_steps"] == 0
-    assert len(arrays["evidence"]) == 0
+    recording = load(tmp_path)
+    assert recording.metadata["num_steps"] == 0
+    assert len(recording.arrays["evidence"]) == 0
 
 
 @pytest.mark.parametrize(
@@ -411,7 +387,7 @@ def test_metadata_tells_whether_the_target_is_known(
     call(recorder, simulated.monty, 0)
     recorder.close()
 
-    metadata, _ = read(tmp_path)
+    metadata = load(tmp_path).metadata
     assert metadata["target_is_known"] is is_known
     assert metadata["graph_id_to_target"] == {"graph_0": ["mug"]}
 
