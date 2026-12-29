@@ -1,0 +1,33 @@
+# @package _global_
+
+# Records every hypothesis while a pretrained model of 10 objects is shown those objects
+# and 10 novel ones, to compare how often known and novel objects trigger bursts.
+
+defaults:
+  - /monty: evidencegraph
+  - /monty/motor_system: surface_curvature_informed_goal1
+  - /monty/learning_module: evidence_1lm_nn10
+  - /monty/sensor_module: camera_surf_noise_raw0
+  - /monty/connectivity: 1lm_1sm
+  - /environment: mujoco_ycb_surf_agent
+  - /env_interface: eval_10known_10novel_random
+  - /env_interface/transform: depthto3d_sensor2_semantic0_clip
+  # Exactly 100 matching steps, so every object gets the same chances to burst
+  - /termination: any1_min_mfgm_t3e100exp1000_maxt1000e100tot6000
+  - /logging: basic_warning_monty_runs
+
+experiment:
+  _target_: tbp.monty.frameworks.experiments.object_recognition_experiments.MontyObjectRecognitionExperiment
+  config:
+    show_sensor_output: false
+    n_train_epochs: 3
+    model_name_or_path: ${constants.pretrained_dir}/surf_agent_1lm_10distinctobj/pretrained/
+    n_eval_epochs: 3
+    seed: 42
+    supervised_lm_ids: []
+    python_log_level: WARNING
+    step_hook:
+      _target_: tbp.monty.frameworks.loggers.hypothesis_recorder.HypothesisRecorder
+      output_dir: ${experiment.config.logging.output_dir}/hypotheses
+    logging:
+      run_name: randrot_noise_10known_10novel_surf_agent
