@@ -1,0 +1,31 @@
+# @package experiment.config
+
+do_eval: true
+eval_env_interface_args:
+  object_names:
+  # Known: the objects in the surf_agent_1lm_10distinctobj pretrained model
+  - mug
+  - bowl
+  - potted_meat_can
+  - spoon
+  - strawberry
+  - mustard_bottle
+  - dice
+  - golf_ball
+  - c_lego_duplo
+  - banana
+  # Novel, close in shape and size to a known object
+  - j_cups # mug
+  - gelatin_box # potted_meat_can
+  - fork # spoon
+  - plum # strawberry
+  - bleach_cleanser # mustard_bottle
+  - racquetball # golf_ball
+  - a_lego_duplo # c_lego_duplo
+  # Novel, unlike any known object
+  - power_drill
+  - scissors
+  - padlock
+  object_init_sampler:
+    _target_: tbp.monty.frameworks.environments.object_init_samplers.RandomRotation
+eval_env_interface_class: ${monty.class:tbp.monty.experiment.environment.OneObjectPerEpisodeInterface}
