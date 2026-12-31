@@ -347,6 +347,21 @@ class BurstSamplingHypothesesUpdaterTest(TestCase):
         self.assertEqual(burst_steps_history, [5, 4, 3, 2, 1])
         self.assertEqual(self.updater.sampling_burst_steps, 0)
 
+    @given(duration=st.integers(1, 10), num_steps=st.integers(0, 50))
+    def test_num_bursts_counts_started_bursts(
+        self, duration: int, num_steps: int
+    ) -> None:
+        self.updater.sampling_burst_duration = duration
+        self.updater.reset()
+        # Without trackers the max slope stays at -inf, so bursts run back to back.
+        for _ in range(num_steps):
+            with self.updater:
+                pass
+
+        self.assertEqual(self.updater.num_bursts, int(np.ceil(num_steps / duration)))
+        self.updater.reset()
+        self.assertEqual(self.updater.num_bursts, 0)
+
     def test_max_global_slope_returns_inf_when_no_trackers(self) -> None:
         """Test that _max_global_slope returns -inf when no trackers exist.
 

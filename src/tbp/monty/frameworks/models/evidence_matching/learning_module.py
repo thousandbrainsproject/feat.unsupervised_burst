@@ -191,6 +191,13 @@ class EvidenceGraphLM(GraphLM):
             unique when checking for the terminal condition (in radians).
         required_symmetry_evidence: number of steps with unchanged possible poses
             to classify an object as symmetric and go into terminal condition.
+        no_match_after_bursts: Number of sampling bursts in an episode, including the
+            initial one, after which the LM concludes that it doesn't know the object
+            ("no_match"). With burst sampling, the usual condition for this, that all
+            evidence is negative, is rarely met, because every burst adds hypotheses
+            that fit the current observation. Needs a hypotheses updater that counts
+            bursts, such as BurstSamplingHypothesesUpdater. Defaults to None, which
+            turns this off.
 
     Model Attributes:
         max_graph_size: Maximum size of a graph in meters. Any observations that fall
@@ -251,6 +258,7 @@ class EvidenceGraphLM(GraphLM):
         gsg: EvidenceGoalGenerator | None = None,
         hypotheses_updater_class: type[HypothesesUpdater] = DefaultHypothesesUpdater,
         hypotheses_updater_args: dict[str, Any] | None = None,
+        no_match_after_bursts: int | None = None,
     ) -> None:
         super().__init__(initialize_base_modules=False)
         # --- LM components ---
@@ -280,6 +288,7 @@ class EvidenceGraphLM(GraphLM):
         self.path_similarity_threshold = path_similarity_threshold
         self.pose_similarity_threshold = pose_similarity_threshold
         self.required_symmetry_evidence = required_symmetry_evidence
+        self.no_match_after_bursts = no_match_after_bursts
         # --- Model Params ---
         self.max_graph_size = max_graph_size
         # --- Debugging Params ---
@@ -312,6 +321,17 @@ class EvidenceGraphLM(GraphLM):
         )
         self.hypotheses_updater = hypotheses_updater_class(**hypotheses_updater_args)
         self.hypotheses_updater_telemetry: HypothesesUpdaterTelemetry = {}
+        if self.no_match_after_bursts is not None:
+            if not hasattr(self.hypotheses_updater, "num_bursts"):
+                raise ValueError(
+                    "no_match_after_bursts needs a hypotheses updater that counts "
+                    "bursts, such as BurstSamplingHypothesesUpdater"
+                )
+            if self.no_match_after_bursts < 2:
+                raise ValueError(
+                    "no_match_after_bursts should be >= 2, because every episode "
+                    "starts with a burst"
+                )
 
         # TODO: make this part of `__init__()` after `reset_stm()` is removed.
         self._init_EvidenceGraphLM()
@@ -815,9 +835,24 @@ class EvidenceGraphLM(GraphLM):
             )
             # NOTE: would not need to do this if we are still voting
             # Call this update in the step method?
-            self.possible_matches = self._threshold_possible_matches()
+            self.possible_matches = (
+                [] if self._is_novel_object() else self._threshold_possible_matches()
+            )
             self.previous_mlh = self.current_mlh
             self.current_mlh = self._calculate_most_likely_hypothesis()
+
+    def _is_novel_object(self) -> bool:
+        """Tell whether repeated bursts show that no known object fits.
+
+        Returns:
+            Whether `no_match_after_bursts` bursts have started in this episode. Always
+            False if the option is not set.
+        """
+        return (
+            self.no_match_after_bursts is not None
+            and getattr(self.hypotheses_updater, "num_bursts", 0)
+            >= self.no_match_after_bursts
+        )
 
     def _update_evidence(
         self,

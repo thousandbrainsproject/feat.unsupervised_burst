@@ -13,7 +13,7 @@ import copy
 import unittest
 from dataclasses import dataclass
 from typing import Literal
-from unittest.mock import MagicMock, call, patch, sentinel
+from unittest.mock import MagicMock, Mock, call, patch, sentinel
 
 import numpy as np
 from hypothesis import given
@@ -22,6 +22,9 @@ from omegaconf import OmegaConf
 
 from tbp.monty.cmp import Message
 from tbp.monty.frameworks.experiments.mode import ExperimentMode
+from tbp.monty.frameworks.models.evidence_matching.burst_sampling import (
+    BurstSamplingHypothesesUpdater,
+)
 from tbp.monty.frameworks.models.evidence_matching.learning_module import (
     EvidenceGraphLM,
 )
@@ -1035,3 +1038,57 @@ class MlhOnModelTest(unittest.TestCase):
             self.assertEqual(kwargs, {"num_neighbors": 1, "return_distance": True})
 
         self.assertEqual(on_model, mlh_on_model_case.mlh_on_model)
+
+
+class NoMatchAfterBurstsTest(unittest.TestCase):
+    def make_lm(self, no_match_after_bursts: int | None) -> EvidenceGraphLM:
+        """Return an LM in which every step starts a burst and "mug" stays possible."""
+        lm = EvidenceGraphLM(
+            max_match_distance=MAX_MATCH_DISTANCE,
+            tolerances={},
+            feature_weights={},
+            hypotheses_updater_class=BurstSamplingHypothesesUpdater,
+            hypotheses_updater_args={"sampling_burst_duration": 1},
+            no_match_after_bursts=no_match_after_bursts,
+        )
+        lm._threshold_possible_matches = Mock(return_value=["mug"])  # type: ignore[method-assign]
+        lm._calculate_most_likely_hypothesis = Mock()  # type: ignore[method-assign]
+        return lm
+
+    @given(limit=st.integers(2, 20))
+    def test_no_object_stays_possible_once_limit_is_reached(self, limit: int) -> None:
+        lm = self.make_lm(no_match_after_bursts=limit)
+        for _ in range(limit - 1):
+            lm._update_possible_matches(Mock(), query=[{}, None])
+            self.assertEqual(lm.get_possible_matches(), ["mug"])
+
+        lm._update_possible_matches(Mock(), query=[{}, None])
+        self.assertEqual(lm.get_possible_matches(), [])
+
+    def test_bursts_of_previous_episode_do_not_count(self) -> None:
+        lm = self.make_lm(no_match_after_bursts=2)
+        for _ in range(2):
+            lm._update_possible_matches(Mock(), query=[{}, None])
+        lm.reset_stm()
+
+        lm._update_possible_matches(Mock(), query=[{}, None])
+        self.assertEqual(lm.get_possible_matches(), ["mug"])
+
+    def test_bursts_are_ignored_by_default(self) -> None:
+        lm = self.make_lm(no_match_after_bursts=None)
+        for _ in range(100):
+            lm._update_possible_matches(Mock(), query=[{}, None])
+        self.assertEqual(lm.get_possible_matches(), ["mug"])
+
+    def test_limit_below_two_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, ">= 2"):
+            self.make_lm(no_match_after_bursts=1)
+
+    def test_updater_that_does_not_count_bursts_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "counts bursts"):
+            EvidenceGraphLM(
+                max_match_distance=MAX_MATCH_DISTANCE,
+                tolerances={},
+                feature_weights={},
+                no_match_after_bursts=5,
+            )
